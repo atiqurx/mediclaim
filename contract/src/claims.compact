@@ -1,0 +1,103 @@
+pragma language_version >= 0.16 && <= 0.17;
+
+import CompactStandardLibrary;
+
+// ----------------- Data Types -----------------
+
+export enum ClaimStatus {
+  PENDING,
+  APPROVED,
+  REJECTED
+}
+
+export struct Claim {
+  patient: Opaque<"string">,
+  treatment: Opaque<"string">,
+  cost: Uint<64>,
+  status: ClaimStatus
+}
+
+// ----------------- Ledger State -----------------
+
+// Counter for claim IDs
+export ledger sequence: Counter;
+
+// Store all claims
+export ledger claims: Map<Uint<64>, Claim>;
+
+// Track whether a doctor has attested each claim
+export ledger claimAttested: Map<Uint<64>, Boolean>;
+
+// Initialize sequence counter
+constructor() { sequence.increment(1); }
+
+// ----------------- Witness (Doctor Attestation) -----------------
+
+// Verifies a doctor’s cryptographic signature over the claim ID.
+// (Signature checking logic lives off-chain; contract only validates result.)
+witness VERIFY_DOCTOR_SIGNATURE(
+  claimId: Uint<64>,
+  doctorPubKey: Bytes<32>,
+  sigR8x: Bytes<32>, sigR8y: Bytes<32>, sigS: Bytes<32>
+): Boolean;
+
+// ----------------- Circuits (APIs) -----------------
+
+// Step 1: Patient submits a claim
+export circuit submitClaim(
+  patient: Opaque<"string">,
+  treatment: Opaque<"string">,
+  cost: Uint<64>
+): Uint<64> {
+  const id = sequence as Uint<64>;
+  claims.insert(disclose(id), Claim {
+    patient: disclose(patient),
+    treatment: disclose(treatment),
+    cost: disclose(cost),
+    status: ClaimStatus.PENDING
+  });
+  sequence.increment(1);
+  return disclose(id);
+}
+
+// Step 2: Doctor attests to the claim
+export circuit doctorAttestClaim(
+  claimId: Uint<64>,
+  doctorPubKey: Bytes<32>,
+  sigR8x: Bytes<32>, sigR8y: Bytes<32>, sigS: Bytes<32>
+): [] {
+  const ok = VERIFY_DOCTOR_SIGNATURE(claimId, doctorPubKey, sigR8x, sigR8y, sigS);
+  assert(ok, "Invalid doctor signature");
+  claimAttested.insert(disclose(claimId), disclose(true));
+}
+
+// Step 3: Insurer approves a claim (requires doctor attestation)
+export circuit approveClaim(id: Uint<64>): [] {
+  const claim = claims.lookup(disclose(id));
+  assert(claim.status == ClaimStatus.PENDING, "Claim must be pending");
+
+  const attested = claimAttested.lookup(disclose(id));
+  assert(attested == true, "Claim not attested by doctor");
+
+  const updated = Claim {
+    patient: claim.patient,
+    treatment: claim.treatment,
+    cost: claim.cost,
+    status: ClaimStatus.APPROVED
+  };
+  claims.insert(disclose(id), updated);
+}
+
+// Step 4: Insurer rejects a claim
+export circuit rejectClaim(id: Uint<64>): [] {
+  const claim = claims.lookup(disclose(id));
+  assert(claim.status == ClaimStatus.PENDING, "Claim must be pending");
+
+  const updated = Claim {
+    patient: claim.patient,
+    treatment: claim.treatment,
+    cost: claim.cost,
+    status: ClaimStatus.REJECTED
+  };
+  claims.insert(disclose(id), updated);
+}
